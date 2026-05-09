@@ -7,7 +7,9 @@
 std::string LLM::generate(const std::string &prompt) {
     std::string response;
 
-    const bool is_first = llama_memory_seq_pos_max(llama_get_memory(this->ctx), 0) == -1;
+    llama_memory_clear(llama_get_memory(this->ctx), true);
+
+    const bool is_first = true;
 
     // tokenize the prompt
     const int n_prompt_tokens = -llama_tokenize(this->vocab, prompt.c_str(), prompt.size(), NULL, 0, is_first, true);
@@ -49,9 +51,21 @@ std::string LLM::generate(const std::string &prompt) {
             GGML_ABORT("failed to convert token to piece\n");
         }
         std::string piece(buf, n);
+        /*
         printf("%s", piece.c_str());
         fflush(stdout);
+        */
         response += piece;
+
+        // Stop Detection
+        if (response.find("\nObservation:") != std::string::npos)
+            break;
+
+        if (response.find("\nFinal Answer:") != std::string::npos)
+            break;
+
+        if (response.find("\nUser:") != std::string::npos)
+            break;
 
         // prepare the next batch with the sampled token
         batch = llama_batch_get_one(&new_token_id, 1);
