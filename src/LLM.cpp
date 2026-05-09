@@ -60,9 +60,10 @@ std::string LLM::generate(const std::string &prompt) {
         // Stop Detection
         if (response.find("\nObservation:") != std::string::npos)
             break;
-
+        /*
         if (response.find("\nFinal Answer:") != std::string::npos)
             break;
+        */
 
         if (response.find("\nUser:") != std::string::npos)
             break;
