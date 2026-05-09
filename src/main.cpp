@@ -3,13 +3,24 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
-#include <string>
+#include <fstream>
+#include <sstream>
 #include <vector>
+#include <string>
+#include <regex>
+#include <unordered_map>
+#include <functional>
+#include "nlohmann/json.hpp"
+
+using json = nlohmann::json;
+
+#define DEBUG true
 
 #include "LLM.hpp"
+#include "Tool.hpp"
 
-#DEFINE MAX_AGENT_LOOP 5
-
+std::string read_file_as_string(std::string path);
+std::string run_agent(LLM &llm, std::string system_prompt, std::string prompt, int max_steps);
 
 int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
@@ -20,10 +31,15 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
+    std::string system_prompt = read_file_as_string("/Users/mr.sup/syntaxbox/llama-app/src/SYSTEM.txt");
+    if (system_prompt == "1") {
+        return 1;
+    }
+
     LLM llm;
 
     llm.ngl = 99;
-    llm.n_ctx = 2048;
+    llm.n_ctx = 10000;
 
 
     // only print errors
@@ -68,6 +84,7 @@ int main(int argc, char ** argv) {
     std::vector<llama_chat_message> messages;
     std::vector<char> formatted(llama_n_ctx(llm.ctx));
     int prev_len = 0;
+    int max_steps = 5;
     while (true) {
         // get user input
         printf("\033[32m> \033[0m");
@@ -95,15 +112,19 @@ int main(int argc, char ** argv) {
         // remove previous messages to obtain the prompt to generate the response
         std::string prompt(formatted.begin() + prev_len, formatted.begin() + new_len);
 
+        
         // AGENT LOOP
-        // generate a response
+        std::string response = run_agent(llm, system_prompt, prompt, max_steps);
         printf("\033[33m");
-        std::string scratchpad("System Prompt: " + system_prompt + "\nGiven Prompt: " + prompt);
-        for (int i=0, i<MAX_AGENT_LOOP; i++) {
-            printf("\033[35m");
-            std::string response = llm.generate(scratchpad);
+        std::string last_line = response.substr(response.find_last_of('\n')+1);
+        size_t pos = last_line.rfind("Final Answer:");
+        std::string answer;
+        if (pos != std::string::npos) {
+            answer = last_line.substr(pos + std::string("Final Answer: ").length());
         }
+        std::cout << "\n" << answer << "\n";
         printf("\n\033[0m");
+
 
         // add the response to the messages
         messages.push_back({"assistant", strdup(response.c_str())});
@@ -123,3 +144,131 @@ int main(int argc, char ** argv) {
 
     return 0;
 }
+
+std::string read_file_as_string(std::string path) {
+    std::string result = "";
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        std::cout << "Failed to open file\n";
+        result = "1";
+        return result;
+    }
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+
+    result = buffer.str();
+    return result;
+}
+
+
+std::string run_agent(LLM &llm, std::string system_prompt, std::string prompt, int max_steps) {
+    std::string scratchpad(
+        system_prompt + 
+        "\n\nUser: " + prompt + "\n"
+    );
+    
+    printf("\033[35m");
+    for (int i=0; i<max_steps; i++) {
+        if (DEBUG) {
+            printf("\n--- Step %d ---\n", i+1);
+        }
+        
+        std::string response = llm.generate(scratchpad);
+        if (DEBUG) {
+            std::cout << "\n[RAW RESPONSE]\n";
+            std::cout << response << "\n";
+        }
+
+       
+        // Check for final answer
+        size_t pos = response.find("Final Answer: ");
+        if (pos != std::string::npos) {
+            std::string result = response.substr(pos + std::string("Final Answer: ").length());
+            result.erase(0, result.find_first_not_of("\n\r\t"));
+            result.erase(result.find_last_not_of("\n\r\t") + 1);
+            
+            return response;
+        }
+
+        // Extract Thought
+        std::regex thought_regex(R"(Thought:\s*(.*))");
+        std::smatch thought_match;
+
+        std::string thought = "";
+
+        if (std::regex_search(response, thought_match, thought_regex)) {
+            thought = thought_match[1];
+            if (DEBUG) {std::cout << "Thought: " << thought << "\n";}
+        }
+        
+        // Parse action
+        if (response.find("Action:") != std::string::npos &&
+            response.find("Action Input:") != std::string::npos
+        ) {
+            try {
+                // Parse tool name
+                std::regex action_regex(R"(Action:\s*(\w*))");
+                std::smatch action_match;
+
+                if (!std::regex_search(response,action_match, action_regex)) {
+                    throw std::runtime_error("No action found!");
+                }
+                std::string tool_name = action_match[1];
+                if (DEBUG) {
+                    std::cout << "Action: " << tool_name << "\n";
+                }
+
+                // Extract JSON block
+                std::regex json_regex(R"(\{[\s\S]*?\})");
+                std::smatch json_match;
+
+                if (!std::regex_search(response, json_match, json_regex)) {
+                    throw std::runtime_error("No JSON found");
+                }
+                std::string json_str = json_match[0];
+                if (DEBUG) {
+                    std::cout << "Action Input: " << json_str << "\n";
+                }
+
+                // Parse JSON
+                json args = json::parse(json_str);
+
+                // Tool map
+                std::unordered_map<
+                    std::string,
+                    std::function<std::string(const json&)>
+                > tool_map = {
+                    {"add_numbers", add_numbers},
+                    {"browser", browser}
+                };
+
+                // Invoke tool
+                std::string result = tool_map.at(tool_name)(args);
+
+                if (DEBUG) {
+                    std::cout << "\nObservation: " << result << "\n";
+                }
+
+                // Update scratchpad
+                scratchpad +=
+                    "\nThought: " + thought +
+                    "\nAction: " + tool_name +
+                    "\nAction Input: " + json_str +
+                    "\nObservation: " + result + "\n";
+            } catch (const std::exception &e) {
+                std::cout << "Failed tool execution: " << e.what() << "\n";
+                return response;
+            }
+        }
+    }
+    return "Max step reaches";
+}
+
+
+
+
+
+
+
+
+
