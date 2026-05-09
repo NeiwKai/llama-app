@@ -25,13 +25,13 @@ std::string run_agent(LLM &llm, std::string system_prompt, std::string prompt, i
 int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
 
-    std::string model_path = "/Users/mr.sup/llm/gemma-3-4b-it-q4_k_m.gguf";
+    std::string model_path = "./llm/gemma-3-4b-it-q4_k_m.gguf";
     if (model_path.empty()) {
         fprintf(stderr, "%s: error: model_path is empty\n", __func__);
         return 1;
     }
 
-    std::string system_prompt = read_file_as_string("/Users/mr.sup/syntaxbox/llama-app/src/SYSTEM.txt");
+    std::string system_prompt = read_file_as_string("../src/SYSTEM.txt");
     if (system_prompt == "1") {
         return 1;
     }
@@ -116,12 +116,21 @@ int main(int argc, char ** argv) {
         // AGENT LOOP
         std::string response = run_agent(llm, system_prompt, prompt, max_steps);
         printf("\033[33m");
-        std::string last_line = response.substr(response.find_last_of('\n')+1);
-        size_t pos = last_line.rfind("Final Answer:");
-        std::string answer;
+
+        std::string answer = response;
+
+        size_t pos = response.rfind("Final Answer:");
+
         if (pos != std::string::npos) {
-            answer = last_line.substr(pos + std::string("Final Answer: ").length());
+            answer = response.substr(
+                pos + std::string("Final Answer:").length()
+            );
+
+            // trim whitespace
+            answer.erase(0, answer.find_first_not_of(" \n\r\t"));
+            answer.erase(answer.find_last_not_of(" \n\r\t") + 1);
         }
+
         std::cout << "\n" << answer << "\n";
         printf("\n\033[0m");
 
@@ -175,15 +184,17 @@ std::string run_agent(LLM &llm, std::string system_prompt, std::string prompt, i
         
         std::string response = llm.generate(scratchpad);
         if (DEBUG) {
+            printf("\033[31m");
             std::cout << "\n[RAW RESPONSE]\n";
             std::cout << response << "\n";
+            printf("\033[35m");
         }
 
        
         // Check for final answer
-        size_t pos = response.find("Final Answer: ");
+        size_t pos = response.find("Final Answer:");
         if (pos != std::string::npos) {
-            std::string result = response.substr(pos + std::string("Final Answer: ").length());
+            std::string result = response.substr(pos + std::string("Final Answer:").length());
             result.erase(0, result.find_first_not_of("\n\r\t"));
             result.erase(result.find_last_not_of("\n\r\t") + 1);
             
